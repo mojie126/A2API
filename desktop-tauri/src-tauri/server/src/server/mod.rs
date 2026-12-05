@@ -797,6 +797,8 @@ impl ServerState {
         // 的 `redirect_uri` 由插件自己拼），所以先登记端口再起宿主。
         core::plugin_host::set_loopback_port(port);
         core::plugin_host::spawn_bootstrap(state.store.clone());
+        // ZCode 客户端版本号不依赖签到开关：独立后台循环定时对齐官网。
+        core::zcode_version_probe::init_global();
 
         Ok(state)
     }

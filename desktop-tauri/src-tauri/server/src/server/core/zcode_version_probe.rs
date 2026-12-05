@@ -14,6 +14,9 @@
 
 use serde_json::json;
 
+use std::sync::OnceLock;
+use std::time::Duration;
+
 use crate::server::core::plugin_host::provider_settings;
 use crate::server::core::update::client;
 use crate::server::logging;
@@ -25,6 +28,28 @@ const CHANGELOG_URL: &str = "https://zcode.z.ai/cn/changelog";
 /// 版本标签在页面里的固定前缀（首条即最新版本）。
 const VERSION_MARKER: &str = "font-mono text-sm\">";
 const TIMEOUT_MS: u64 = 12_000;
+/// 启动后先等插件宿主完成握手，再开始第一次探测。
+const FIRST_DELAY: Duration = Duration::from_secs(30);
+/// 上游版本更新频率低，六小时刷新一次即可。
+const REFRESH_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// 启动进程级后台刷新（幂等）。
+///
+/// 签到只是低频触发点之一，关闭每日签到或没有签到目标时就不再刷新；
+/// 这里补一条独立循环，保证版本号不依赖签到开关。
+pub(crate) fn init_global() {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    if STARTED.set(()).is_err() {
+        return;
+    }
+    crate::spawn_task(async move {
+        tokio::time::sleep(FIRST_DELAY).await;
+        loop {
+            refresh().await;
+            tokio::time::sleep(REFRESH_INTERVAL).await;
+        }
+    });
+}
 
 /// 从更新日志页面解析首条版本号。
 fn parse_latest_version(html: &str) -> Option<String> {
