@@ -14,7 +14,7 @@
 
 use serde_json::json;
 
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
 use crate::server::core::plugin_host::provider_settings;
@@ -32,6 +32,36 @@ const TIMEOUT_MS: u64 = 12_000;
 const FIRST_DELAY: Duration = Duration::from_secs(30);
 /// 上游版本更新频率低，六小时刷新一次即可。
 const REFRESH_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// 最近一次同步到的有效版本，供出站客户端身份使用。
+///
+/// 内置客户端目录里的 ZCode 预置 UA 是静态值，若客户端归属规则把请求
+/// 标成 ZCode，静态旧版本会覆盖插件自己发的动态版本；这里保存探测结果，
+/// 出站身份据此生成 `ZCode/<版本>`。
+static CACHED_VERSION: OnceLock<RwLock<Option<String>>> = OnceLock::new();
+
+fn cached_version_slot() -> &'static RwLock<Option<String>> {
+    CACHED_VERSION.get_or_init(|| RwLock::new(None))
+}
+
+fn store_cached_version(version: &str) {
+    let value = version.trim();
+    if value.is_empty() {
+        return;
+    }
+    match cached_version_slot().write() {
+        Ok(mut guard) => *guard = Some(value.to_string()),
+        Err(poisoned) => *poisoned.into_inner() = Some(value.to_string()),
+    }
+}
+
+/// 当前同步到的 ZCode 客户端版本（尚未探测成功时为 `None`）。
+pub(crate) fn cached_version() -> Option<String> {
+    match cached_version_slot().read() {
+        Ok(guard) => guard.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    }
+}
 
 /// 启动进程级后台刷新（幂等）。
 ///
@@ -106,6 +136,13 @@ pub(crate) async fn refresh() {
         return;
     }
     let Some(latest) = latest_version().await else { return; };
+    // 出站身份取「已保存值与官网最新值中较新的那个」，与插件侧的生效版本一致。
+    let effective = if !saved.is_empty() && is_newer(saved, &latest) {
+        saved.to_string()
+    } else {
+        latest.clone()
+    };
+    store_cached_version(&effective);
     // 设置为空表示使用插件默认值：此时直接用官网最新版本登记，界面也能看到。
     if !saved.is_empty() && !is_newer(&latest, saved) {
         return;

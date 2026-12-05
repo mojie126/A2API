@@ -22,7 +22,7 @@ pub struct BuiltinClient {
 pub const CLIENTS: &[BuiltinClient] = &[
     BuiltinClient { id: "claude-code", name: "Claude Code", value: "Claude Code", products: &["claude-cli", "claude-code"], ua: "claude-cli/2.1.296 (external, cli)" },
     BuiltinClient { id: "codex", name: "Codex", value: "Codex", products: &["codex desktop", "codex_vscode", "codex-tui", "codex_cli_rs", "codex-cli", "codex"], ua: "codex_cli_rs/0.160.1 (Windows 10.0.26100; x86_64)" },
-    BuiltinClient { id: "zcode", name: "ZCode", value: "ZCode", products: &["zcode"], ua: "ZCode/3.10.1" },
+    BuiltinClient { id: "zcode", name: "ZCode", value: "ZCode", products: &["zcode"], ua: "ZCode/4.0.0" },
     BuiltinClient { id: "github-copilot", name: "GitHub Copilot", value: "GitHub Copilot", products: &["githubcopilotchat", "github-copilot", "copilot"], ua: "GitHubCopilotChat/0.68.0" },
     BuiltinClient { id: "cherry-studio", name: "Cherry Studio", value: "CherryStudio", products: &["cherrystudio", "cherry-studio"], ua: "CherryStudio/1.5" },
     BuiltinClient { id: "dsh", name: "DeepSeek Harness", value: "deepseek-harness", products: &["deepseek-harness"], ua: "deepseek-harness/0.3.1" },
@@ -152,6 +152,18 @@ pub fn target<'a>(settings: &'a ClientSettings, id: &str) -> Option<(&'a str, &'
     settings.clients.iter().find(|client| client.id == id).map(|client| (client.id.as_str(), client.name.as_str()))
 }
 
+/// 内置客户端的代表性 UA；ZCode 优先使用已同步的客户端版本。
+fn builtin_user_agent(client: &BuiltinClient) -> String {
+    if client.id == "zcode" {
+        if let Some(version) = crate::server::core::zcode_version_probe::cached_version()
+            .filter(|version| normalize_outbound_user_agent(version).is_some())
+        {
+            return format!("ZCode/{version}");
+        }
+    }
+    client.ua.to_string()
+}
+
 /// 把已登记的客户端标识转换为可用于出站请求的 User-Agent
 ///
 /// 内置客户端使用代表性 User-Agent，自定义客户端使用其显示名
@@ -162,13 +174,13 @@ pub fn outbound_user_agent(settings: &ClientSettings, id: &str) -> Option<String
         return None;
     }
     if let Some(client) = builtin(id) {
-        return Some(client.ua.to_string());
+        return Some(builtin_user_agent(client));
     }
     if let Some(client) = settings.clients.iter().find(|client| client.id == id) {
         return normalize_outbound_user_agent(&client.name);
     }
     declared_client(settings, id).and_then(|resolved| {
-        builtin(resolved).map(|client| client.ua.to_string())
+        builtin(resolved).map(builtin_user_agent)
             .or_else(|| settings.clients.iter().find(|client| client.id == resolved)
                 .and_then(|client| normalize_outbound_user_agent(&client.name)))
     }).filter(|value| normalize_outbound_user_agent(value).is_some())
@@ -326,6 +338,9 @@ mod tests {
         let mut settings = ClientSettings::default();
         settings.clients.push(CustomClient { id: "custom:abcdef123456".into(), name: "gateway-relay/1.0".into() });
         assert_eq!(outbound_user_agent(&settings, "codex").as_deref(), Some(CLIENTS[1].ua));
+        let zcode = outbound_user_agent(&settings, "zcode").expect("ZCode 预置客户端应有出站 UA");
+        assert!(zcode.starts_with("ZCode/"));
+        assert!(!zcode.ends_with("3.10.1"), "ZCode 出站 UA 不能停留在旧的 3.10.1");
         assert_eq!(outbound_user_agent(&settings, "custom:abcdef123456").as_deref(), Some("gateway-relay/1.0"));
         settings.clients.push(CustomClient { id: "custom:中文客户端".into(), name: "中文客户端".into() });
         assert_eq!(outbound_user_agent(&settings, "custom:中文客户端").as_deref(), Some("中文客户端"));

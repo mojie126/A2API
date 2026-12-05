@@ -2840,9 +2840,21 @@ fn warp_enabled_for(account: Option<&Value>, provider: &str) -> bool {
     if !matches!(provider, "zcode" | "zcode-intl") {
         return false;
     }
+    // 插件设置里的总开关：关闭后按账号页选择的代理方式发起，不再进入 WARP 分支
+    if !warp_egress_enabled() {
+        return false;
+    }
     account
         .and_then(|item| item.get("zcodeEgressPool"))
         .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
+/// ZCode 两地的 WARP 出口总开关（插件设置 `warpEgress` 的存储键，缺省开启）
+fn warp_egress_enabled() -> bool {
+    crate::server::config::with_raw(|raw| raw.get("plugin.zcode.warpEgress").cloned())
+        .flatten()
+        .and_then(|value| value.as_bool())
         .unwrap_or(true)
 }
 

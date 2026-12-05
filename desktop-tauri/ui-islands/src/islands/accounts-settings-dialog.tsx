@@ -96,7 +96,7 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
   const paneScroll = React.useRef<HTMLDivElement | null>(null)
   const panePositions = React.useRef<Partial<Record<PaneId, number>>>({})
   const initial = React.useRef({
-    enabled, allowRouteSkip, name, userAgent, proxyDraft, planChannel, usageDraft,
+    enabled, allowRouteSkip, name, userAgent, proxyDraft, planChannel, egressPool, usageDraft,
     balanceQueryDraft, limiterDraft, concDraft, noAuthDraft,
   })
   const credentialLabel = providerOf(account).startsWith('custom-') ? t('凭证设置') : t('凭证与套餐')
@@ -185,7 +185,8 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
       || (name.trim() || before.name) !== before.name || userAgent.trim() !== before.userAgent
       || concDraft !== before.concDraft,
     credential: Boolean(balanceToken.trim() || apiKeyDraft.trim())
-      || noAuthDraft !== before.noAuthDraft || planChannel !== before.planChannel,
+      || noAuthDraft !== before.noAuthDraft || planChannel !== before.planChannel
+      || egressPool !== before.egressPool,
     query: !same(usageDraft, before.usageDraft) || !same(balanceQueryDraft, before.balanceQueryDraft),
     limiter: !same(limiterDraft, before.limiterDraft),
     network: !same(proxyDraft, before.proxyDraft),
