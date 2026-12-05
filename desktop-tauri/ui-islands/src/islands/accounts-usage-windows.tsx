@@ -175,6 +175,8 @@ function WindowReading({ row }: { row: UsageWindowReading }) {
 function ModelQuotaCard({ row }: { row: ModelQuotaReading }) {
   const value = row.percentText || row.view
   const remaining = row.percent === null ? row.view : t('剩余 {percent}%', { percent: numberText(row.percent) })
+  // 满额时重置时刻没有信息量，不给「未返回重置时间」的误导提示
+  const full = row.percent !== null && row.percent >= 100
   return (
     <div className='usage-window-model-card'>
       <div className='usage-window-model-head'>
@@ -190,11 +192,13 @@ function ModelQuotaCard({ row }: { row: ModelQuotaReading }) {
           className='mt-1.5' trackClassName='h-[3px]' indicatorClassName={row.tone === 'ok' ? 'opacity-75' : undefined}
           aria-label={`${row.name} · ${remaining}`} />
       ) : null}
-      <div className='usage-window-model-reset'>
-        {row.resetsAt !== null
-          ? <time dateTime={new Date(row.resetsAt).toISOString()}>{t('重置 {date}', { date: formatTime(row.resetsAt) })}</time>
-          : <span>{t('未返回重置时间')}</span>}
-      </div>
+      {!full ? (
+        <div className='usage-window-model-reset'>
+          {row.resetsAt !== null
+            ? <time dateTime={new Date(row.resetsAt).toISOString()}>{t('重置 {date}', { date: formatTime(row.resetsAt) })}</time>
+            : <span>{t('未返回重置时间')}</span>}
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -294,20 +298,24 @@ export function UsageWindowsCell({ entry, rows, updatedAt, creditDetail, childre
                     {models.map(model => <ModelQuotaCard key={model.id} row={model} />)}
                   </div>
                 ) : (
-                  rows.map(row => (
-                    <div className='usage-window-reset' key={row.id}>
-                      <div className='usage-window-reset-head'>
-                        <span title={row.label}>{row.label}</span>
-                        <span className={`usage-window-reset-value ${row.tone}`}>{row.percentText || row.view}</span>
+                  rows.map(row => {
+                    // 满额时重置时刻没有信息量，不给「未返回重置时间」的误导提示，套餐到期仍照常展示
+                    const full = row.unlimited || (row.percent !== null && row.percent >= 100)
+                    return (
+                      <div className='usage-window-reset' key={row.id}>
+                        <div className='usage-window-reset-head'>
+                          <span title={row.label}>{row.label}</span>
+                          <span className={`usage-window-reset-value ${row.tone}`}>{row.percentText || row.view}</span>
+                        </div>
+                        {!full && row.resetsAt !== null
+                          ? <time dateTime={new Date(row.resetsAt).toISOString()}>{t('重置 {date}', { date: formatTime(row.resetsAt) })}</time>
+                          : !full && row.expiresAt === null ? <span className='usage-window-reset-unknown'>{t('未返回重置时间')}</span> : null}
+                        {row.expiresAt !== null ? <time dateTime={new Date(row.expiresAt).toISOString()}>
+                          {t('到期 {date}', { date: formatTime(row.expiresAt) })}
+                        </time> : null}
                       </div>
-                      {row.resetsAt !== null
-                        ? <time dateTime={new Date(row.resetsAt).toISOString()}>{t('重置 {date}', { date: formatTime(row.resetsAt) })}</time>
-                        : row.expiresAt === null ? <span className='usage-window-reset-unknown'>{t('未返回重置时间')}</span> : null}
-                      {row.expiresAt !== null ? <time dateTime={new Date(row.expiresAt).toISOString()}>
-                        {t('到期 {date}', { date: formatTime(row.expiresAt) })}
-                      </time> : null}
-                    </div>
-                  ))
+                    )
+                  })
                 )}
                 {supplementary.length ? <div className='usage-window-supplementary'>
                   {supplementary.map(line => <p key={line}>{line}</p>)}

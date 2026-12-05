@@ -643,7 +643,7 @@
 第三优先（行为口径变化，需产品确认后再跟）：
 
 - 错误处理默认值与换号上限（`b9c8fa05`）：默认重发 3、换号由 5 提到 32，`MAX_SWITCHES = 100` 与 `MAX_ROUTE_ATTEMPTS = 100` 对齐；新增 `CooldownMode::Deprioritize`、`v1_default_rules` 到 `default_rules` 的未改动项迁移，以及「已识别请求错误与内容拒绝不再强制只返回错误」的校验放宽。本地为换号 5、`MAX_ROUTE_ATTEMPTS = 32`，整套改动依赖错误策略快照迁移，须整块评估（2026-11-26 已实施，未引入依赖插件申报的 `PluginErrorRule` 与 `resolve_with`，仅迁移全局规则与降权窗口）
-- 会话粘滞失败解绑（`b9c8fa05`）：`StickySessions::forget` 按会话键、模型、候选与世代精确解绑，转发链路在重放保护、订阅、构造期失败、429、手动终止与重发预算耗尽等分支逐一调用；本地粘滞表没有解绑入口，失败候选会继续被粘住（2026-11-26 已实施，统一在 `finish_failure` 入口解绑）
+- 会话粘滞失败解绑（`b9c8fa05`）：`StickySessions::forget` 按会话键、模型、候选与世代精确解绑，转发链路在重放保护、订阅、构造期失败、429、手动终止与重发预算耗尽等分支逐一调用；本地粘滞表没有解绑入口，失败候选会继续被粘住（2026-11-26 已实施，统一在 `finish_failure` 入口解绑，2026-11-27 补齐构造失败、模型冷却 429、插件不可用、凭证准备失败、重放保护与停止、刷新预算耗尽等提前返回分支）
 - 选路排队候选（`b9c8fa05`）：`plan_route` 把「账号可用但并发已满」的候选由 `blocked` 移入 `ordered` 队尾并标 `concurrency`，本地容量准入已有等槽位循环，改动只影响面板展示口径与候选顺延
 - 插件登录文件字段与短信人机验证契约（`b9c8fa05`）：`LoginMethodMetadata` 新增 `file`（字段、接受类型、字节上限、二进制标记）与 `login.sms.alicom4.v1` 能力校验；本地已有短信人机验证链路，字段校验可单独移植
 
@@ -759,6 +759,24 @@
 - 根因：`isModalActive()` 只看 `holdModalActive` 的挂载计数。`DialogContent` / `SheetContent` 的 effect 跟随组件挂载，而调用方常把 `<Dialog open={open}>` 与内容常驻渲染，或 `keepMounted` 在关闭后不释放，计数一旦停在正数，所有以它门控的定时轮询与实时事件就被永久跳过（账号页连接数、路由在途、请求日志、日志页、报表页等）
 - 处置：`isModalActive()` 改为查询真实打开弹窗的 `data-open` 属性（`dialog-content` / `sheet-content` / `alert-dialog-content`），与计数脱钩；`sync` 增加 `documentElement` 就绪判断；没有打开中的弹窗时把计数归零，让后续开关重新对齐
 - 验证：本地同一环境修复后连接数在流开始后自动显示、流结束后自动清空，请求日志侧边徽标随在途请求实时变化
+
+### 2026-11-27（复核官方 3.6.0-beta.1 后续提交并补齐小项）
+
+复核 `develop..upstream/beta`（37 个提交）中与本地已有模块直接相关的修复，逐项对照后落地：
+
+- 标题路由客户端标识归一化（`74a4b330`）：`config/title_routes.rs` 新增 `canonical_client`，`match_rule` 与 `title_routing::client_for_request` 比较前把两侧折叠为小写并把空白、下划线折成连字符。此前 `core::client::classify()` 的归类名（如 `Claude Code`）与规则里保存的配置 id（如 `claude-code`）不一致，规则永不命中；保存侧 `validate` 与 `client_label` 仍严格认小写 id
+- 配额满额不再提示「未返回重置时间」（`3554fd31`）：账号页额度弹窗的分组窗口与模型配额两处，满额（`unlimited` 或 `percent >= 100`）时隐藏重置时刻与缺失提示，套餐到期照常展示
+- 全部出口档的代理轮询过滤未就绪条目（`7010cdca` 的 `proxy_rotate` 部分）：候选只保留启用且 `entry_ready` 通过的条目，失联的 Clash 代理不再被轮询选中，空候选时按「没有启用的代理」或「已启用的代理当前均不可用（原因）」给出原因；显式选中档保持用户指定口径
+- 会话粘滞解绑补齐提前返回分支：构造期失败、模型冷却 429、插件忙或协议错误、凭证准备失败（订阅与重放保护）、发送失败的重放保护与停止、401 刷新重试预算耗尽，均先解绑再返回；手动终止分支保持不解绑
+
+未跟并记录原因：
+
+- 脱敏默认范围改为仅 WorkBuddy 国内版与国际版（`0bb8d3f3`）：本地 `sanitizeFingerprintProviders` 以空列表表示全部提供商，改动需要配置语义迁移、设置页默认值展示与 `defaultProviders` 接口字段同步，单独立项
+- 余额窗口的模型配额联动（`0bb8d3f3`）：网关 `accounts_list::ratio_of` 已能读 `usage.modelQuotas`，但插件仓库原生实现尚未输出该字段，等插件侧补齐后再接入
+- 代理删除保护与「删除后恢复更新出网线路」（`7010cdca`）：需要配套的删除确认弹窗与 `deletable` / `resetUpdateProxy` 前端交互，随插件页与代理页重构一起做
+- 任务插件下载校验（`e4b70ca5`）、插件批量任务弹窗与请求详情改版（`df0cc288`）、本机直连采集（`7010cdca`）：分别依赖未引入的任务插件模块、本地已分叉的界面结构与不跟进的新子系统
+
+验证：服务端 `cargo check --release -p agent2api-server --all-targets` 通过，`cargo test --release -p agent2api-server --lib` **518 通过 / 11 忽略**；页面岛 `tsc --noEmit` 通过，`ui.js` 重建
 
 ### 2026-12-05（ZCode 客户端版本基线跟进）
 

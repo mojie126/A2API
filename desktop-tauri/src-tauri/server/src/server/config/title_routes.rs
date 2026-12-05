@@ -141,6 +141,15 @@ impl Default for TitleRoutesSnapshot {
 
 pub fn model_key(model: &str) -> String { model.trim().to_lowercase() }
 
+/// 客户端标识归一：`core::client::classify()` 的行为归类名（"Codex" /
+/// "ZCode" / "Claude Code"）与本页规则里保存的配置 id（"codex" / "zcode" /
+/// "claude-code"）是两套词汇——前者是 UA 归类值，后者是面板勾选与落库 id，
+/// 比较前把两侧都折叠成小写并把空白、下划线折成连字符，保存侧
+/// `validate` / `client_label` 仍严格认小写 id，只有运行态匹配放宽
+pub fn canonical_client(client: &str) -> String {
+    client.trim().to_lowercase().replace([' ', '_'], "-")
+}
+
 pub fn client_label(id: &str) -> Option<&'static str> {
     CLIENTS.iter().find(|(key, _)| *key == id).map(|(_, label)| *label)
 }
@@ -217,11 +226,13 @@ pub fn active() -> Option<TitleRoutes> {
     Some(settings.clone())
 }
 
-/// 这次请求该走哪条规则：按列表顺序取第一条命中的 —— 顺序即优先级。
+/// 这次请求该走哪条规则：按列表顺序取第一条命中的 —— 顺序即优先级，
+/// 两侧客户端标识先归一，避免行为归类名与配置 id 大小写或分隔符不同导致永不命中
 pub fn match_rule(settings: &TitleRoutes, client: &str) -> Option<TitleRule> {
+    let wanted = canonical_client(client);
     settings.rules.iter()
         .filter(|rule| effective(rule))
-        .find(|rule| rule.clients.iter().any(|id| id == client))
+        .find(|rule| rule.clients.iter().any(|id| canonical_client(id) == wanted))
         .cloned()
 }
 
@@ -274,5 +285,31 @@ mod tests {
         super::super::mutations::refresh_derived(&mut next, KEY_TITLE_ROUTES);
         assert_ne!(next.title_routes.revision, next_revision);
         assert!(next.title_routes.settings.as_ref().expect("saved config must parse").rules.is_empty());
+    }
+
+    /// 行为归类名与配置 id 的空白、下划线、大小写差异都要能命中同一条规则
+    #[test]
+    fn match_rule_compares_canonical_client_ids() {
+        let settings = TitleRoutes {
+            enabled: true,
+            rules: vec![
+                TitleRule {
+                    enabled: true,
+                    clients: vec!["claude-code".to_string()],
+                    model: "claude-title".to_string(),
+                    fallback: Fallback::Original,
+                },
+                TitleRule {
+                    enabled: true,
+                    clients: vec!["codex".to_string()],
+                    model: "codex-title".to_string(),
+                    fallback: Fallback::Original,
+                },
+            ],
+        };
+        assert_eq!(match_rule(&settings, "Claude Code").map(|rule| rule.model), Some("claude-title".to_string()));
+        assert_eq!(match_rule(&settings, "claude_code").map(|rule| rule.model), Some("claude-title".to_string()));
+        assert_eq!(match_rule(&settings, " CODEX ").map(|rule| rule.model), Some("codex-title".to_string()));
+        assert!(match_rule(&settings, "zcode").is_none());
     }
 }
