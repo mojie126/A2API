@@ -15,7 +15,7 @@
   let unsubscribe = null;
   const handled = new Map();
   const t = (key, params) => window.wbI18n?.t?.(key, params) || key;
-  const providerValid = provider => provider === 'zcode' || provider === 'zcode-intl';
+  const providerValid = provider => provider === 'zcode' || provider === 'zcode-intl' || provider === 'raccoon';
   const text = item => typeof item === 'string' && item.trim().length > 0 && item.length <= 512 && !/[\u0000-\u001f\u007f]/.test(item);
   const cancelled = () => new DOMException('请求已取消', 'AbortError');
   const accountKey = account => JSON.stringify([account.provider, account.id]);
@@ -224,7 +224,25 @@
       if (current(flow) && !controller.signal.aborted && performance.now() < flow.deadline) publish({ ...info, phase: next });
     };
     phase('preparing');
-    const timeout = window.setTimeout(() => abort(flow, 'timeout'), remaining - 750);
+    let timeout = 0;
+    const armLeaseTimeout = ms => {
+      window.clearTimeout(timeout);
+      timeout = window.setTimeout(() => abort(flow, 'timeout'), Math.max(100, ms));
+    };
+    armLeaseTimeout(remaining - 750);
+    const submitVerifiedParam = async param => {
+      requireCurrent(flow);
+      if (typeof param !== 'string' || !param.trim() || param.length > 16384 || /[\r\n\0]/.test(param)) {
+        throw new Error('invalid_claim_token');
+      }
+      phase('submitting');
+      const result = await complete(flow, 'verified', param);
+      if (current(flow) && result?.accepted !== true) {
+        window.wbApp?.toast(t('领取验证任务已结束，请到套餐明细查看结果'), 'warn');
+        return false;
+      }
+      return true;
+    };
     try {
       requireCurrent(flow);
       if (!binding) {
@@ -236,15 +254,58 @@
           || ['prefix', 'sceneId', 'region'].some(key => official[key] !== task.config[key])) throw new Error('legacy_claim_changed');
         flow.validated = true;
       }
-      const token = await abortable(window.wbAliyunCaptcha.requestToken(task.config, controller.signal, { onPhase: phase }), controller.signal);
-      requireCurrent(flow);
-      if (typeof token?.param !== 'string' || !token.param.trim() || token.param.length > 16384 || /[\r\n\0]/.test(token.param)) {
-        throw new Error('invalid_claim_token');
-      }
-      phase('submitting');
-      const result = await complete(flow, 'verified', token.param);
-      if (current(flow) && result?.accepted !== true) {
-        window.wbApp?.toast(t('领取验证任务已结束，请到套餐明细查看结果'), 'warn');
+      if (flow.task.config.protocol === 'v2' && typeof window.wbAliyunCaptcha?.solve === 'function') {
+        // 阿里云 V2 无痕首次校验可能被业务退回并下发新租约，保持同一 SDK 实例继续二次滑块/拼图验证。
+        await abortable(window.wbAliyunCaptcha.solve(flow.task.config, async param => {
+          const accepted = await submitVerifiedParam(param);
+          if (!accepted) return { captchaResult: true, bizResult: true };
+          const prevRequestId = flow.task.requestId;
+          const followupEnd = performance.now() + 3500;
+          try {
+            while (current(flow) && !controller.signal.aborted && performance.now() < followupEnd) {
+              await abortable(new Promise(resolve => window.setTimeout(resolve, 250)), controller.signal);
+              if (!current(flow) || controller.signal.aborted) break;
+              let nextPoll = null;
+              try {
+                nextPoll = await abortable(bridge.zcodeClaimVerification({
+                  action: 'poll', provider: flow.task.provider, accountId: flow.task.accountId,
+                  clientId, ready: true,
+                }), controller.signal);
+              } catch (pollError) {
+                if (controller.signal.aborted || pollError?.name === 'AbortError') throw pollError;
+                continue;
+              }
+              if (!nextPoll?.task || nextPoll.task.requestId === prevRequestId) continue;
+              const currentAcc = accounts().find(a => a.id === flow.task.accountId && a.provider === flow.task.provider);
+              if (!currentAcc) break;
+              let nextCandidate = null;
+              try { nextCandidate = taskOf(nextPoll.task, currentAcc); } catch { continue; }
+              if (nextCandidate.task.planId !== flow.task.planId
+                || ['prefix', 'sceneId', 'region', 'protocol'].some(key => nextCandidate.task.config[key] !== flow.task.config[key])) {
+                continue;
+              }
+              const nextRem = Math.min(50000, nextCandidate.task.remainingMs);
+              if (nextRem <= 1000 || !rememberTask(nextCandidate.task)) continue;
+              flow.task = nextCandidate.task;
+              flow.binding = nextCandidate.binding;
+              flow.validated = Boolean(nextCandidate.binding);
+              flow.submitted = false;
+              flow.completion = null;
+              flow.completionStatus = '';
+              flow.deadline = performance.now() + nextRem - 750;
+              info.requestId = nextCandidate.task.requestId;
+              info.planName = nextCandidate.task.planName;
+              armLeaseTimeout(nextRem - 750);
+              return { captchaResult: false, bizResult: false, continueVerification: true };
+            }
+          } catch (followupError) {
+            if (controller.signal.aborted || followupError?.name === 'AbortError') throw followupError;
+          }
+          return { captchaResult: true, bizResult: true };
+        }, controller.signal, { protocol: 'v2', onPhase: phase }), controller.signal);
+      } else {
+        const token = await abortable(window.wbAliyunCaptcha.requestToken(task.config, controller.signal, { onPhase: phase }), controller.signal);
+        await submitVerifiedParam(token?.param);
       }
       // accepted 只代表后端接收了验证结果，不代表套餐领取成功。
     } catch (error) {

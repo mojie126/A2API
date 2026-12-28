@@ -792,8 +792,19 @@
 - 新增 `core/upstream/rate_limiter.rs`（60 秒滑动窗口内存限流器，`try_acquire`/`used_snapshot`/`next_available_for`），并挂到 `UpstreamService`
 - 准入阶段 `account_admission::select` 在占用连接槽后再原子占 1 个 RPM 名额，失败释放连接并换号/排队；`rpmWaitSeconds == 0` 直接按忙返回
 - `routing.rs` 新增 `max_rpm_of` / `rpm_wait_seconds_of` / `at_rpm_limit`，`PlanMeta` 增加 `rpm_used` 快照；`plan_route` 把 RPM 已满的账号排到队尾并标 `rpm`；`routing_api` / `routing_groups` / `rotate` 传入限流器快照
-- 账号字段 `maxRpm`（0–100000，0 不限）与 `rpmWaitSeconds`（0–300，默认 60）：`store_crud` 归一、`store_batch` 批量支持、`snapshot`/`store_view`/`stream_limits` 同步；前端账号设置输入项未加（仅 API/批量/存储支持）
-- 验证：`cargo check -p agent2api-server` 零告警，`cargo test -p agent2api-server --lib` **521 通过 / 11 忽略**（含 rate_limiter 3 项）
+- 账号字段 `maxRpm`（0–100000，0 不限）与 `rpmWaitSeconds`（0–300，默认 60）：`store_crud` 归一、`store_batch` 批量支持、`snapshot`/`store_view`/`stream_limits` 同步
+- 前端账号设置「基本」分组新增请求速率上限与超速最长等待输入项（`accounts-settings-dialog.tsx`、`accounts-shared.ts`），批量操作新增「设置请求速率」动作，账号菜单显示当前速率，均含脏检查与保存前归一；五语词典与页面岛产物同步重建
+- 领取验证通道放开原生小浣熊（`raccoon`），同步上游 `4aec89cb` 的阿里云 V2 协议、二次滑块续轮与验证码实例重建（`zcode-claim-verification.js`、`aliyun-captcha.js`），并允许其携带配置绑定
+- 验证：`cargo check -p agent2api-server` 零告警，`cargo test -p agent2api-server --lib` **526 通过 / 11 忽略**（含 rate_limiter 3 项、campaign 3 项、target 2 项）
+
+### 2026-12-28（限时活动定时领取，对齐上游 `9fca1fc2`）
+
+- 新增 `core/billing/checkin/campaign.rs`：通过 `claim.status` 预览筛选活动期内 `claimable` 限时活动并逐项领取，结果写入签到记录台账与签到历史
+- 新增 `checkin_schedules/target.rs`：`campaign:<provider>` 目标前缀与 `campaign:<account_id>` 逐账号排程键，与每日签到隔离；`auto_checkin`、`checkin_schedules`、`account_plan`、`retry`、`scheduler`、`state`、`times` 支持多目标调度、补签与重试
+- `billing/checkin.rs` 导出 `resolve_schedule_targets` 与 `run_schedule_targets`；`plugin_host::has_campaign_rewards` 对齐上游判定，排除仅日活保活与按需签到类提供商
+- 本仓库无通知模块，活动失败明细降级写入日志（`[Campaign]`）
+- 前端定时签到编辑器按「每日签到 / 福利与任务 · 限时活动」分组展示目标，移动端排期列表与编辑器同步显示限时活动标签，词典与页面岛/移动端产物重建
+- 验证：`cargo check -p agent2api-server` 零告警，`cargo test -p agent2api-server --lib` **526 通过 / 11 忽略**，`ui-islands` 与 `mobile` 类型检查及构建通过
 
 ## 后续同步官方更新
 
