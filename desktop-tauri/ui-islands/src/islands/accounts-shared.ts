@@ -114,6 +114,8 @@ export type BatchAccountsPayload = {
   ids: string[]
   proxy?: unknown
   maxConcurrent?: number
+  maxRpm?: number
+  rpmWaitSeconds?: number
   usageQuery?: UsageQuerySettings
   limiterGroups?: LimiterGroup[]
   limiters?: LimiterRule[]
@@ -136,6 +138,15 @@ export type AccountUpdateResult = {
 
 /** 与后端 MAX_CONCURRENT_LIMIT 一致。 */
 export const ACCOUNT_CONCURRENCY_MAX = 999
+
+/** 与后端 MAX_RPM_LIMIT 一致。 */
+export const ACCOUNT_RPM_MAX = 100000
+
+/** 与后端 MAX_RPM_WAIT_SECONDS 一致。 */
+export const ACCOUNT_RPM_WAIT_MAX = 300
+
+/** 与后端 DEFAULT_RPM_WAIT_SECONDS 一致。 */
+export const ACCOUNT_RPM_WAIT_DEFAULT = 60
 
 /**
  * 一个 Token 规则窗口在**当前窗口**的消耗读数（用量快照 `tokenUsage` 的行，
@@ -239,6 +250,10 @@ export type AccountRecord = {
    */
   balanceQuery?: BalanceQueryPublic
   maxConcurrent?: number
+  /** 单账号每分钟请求上限，0 = 不限，对齐后端 `routing::max_rpm_of` */
+  maxRpm?: number
+  /** 触发本地请求速率限速后的最大排队等待秒数，0 = 不等待，默认 60 秒 */
+  rpmWaitSeconds?: number
   allowRouteSkip?: boolean
   checkinAt?: number
   /**
