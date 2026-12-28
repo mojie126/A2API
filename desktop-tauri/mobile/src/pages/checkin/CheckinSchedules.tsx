@@ -16,6 +16,23 @@ import { CheckinRegionSettings } from './CheckinRegionSettings'
 import { t } from '../../i18n'
 import { checkinEnd, checkinMakeupTime, checkinRangeText, defaultCheckinEnd, providerCheckinEnd, validCheckinRange } from '../../../../ui-shared/checkin-window'
 
+const CAMPAIGN_PREFIX = 'campaign:'
+
+type ScheduleOption = {
+  id: string
+  provider?: string
+  kind?: 'daily' | 'campaign'
+  label: string
+  builtinTime?: string | null
+}
+
+function targetLabel(item: { id: string; label: string; kind?: 'daily' | 'campaign' }): string {
+  const base = t(item.label || item.id)
+  return item.kind === 'campaign' || item.id.startsWith(CAMPAIGN_PREFIX)
+    ? t('{name}（限时活动）', { name: base })
+    : base
+}
+
 export function CheckinSchedules({ center, busy, action, onChange }: {
   center: CheckinCenter
   busy: string
@@ -73,7 +90,7 @@ export function CheckinSchedules({ center, busy, action, onChange }: {
               <Switch checked={entry.enabled} disabled={Boolean(busy)}
                 aria-label={entry.displayLabel || entry.time} onCheckedChange={enabled => toggle(entry, enabled)} />
             </div>
-            <p className='m-ck-note'>{entry.providers.map(id => t(options.find(item => item.id === id)?.label || id)).join('、')}</p>
+            <p className='m-ck-note'>{entry.providers.map(id => targetLabel({ id, label: options.find(item => item.id === id)?.label || id, kind: options.find(item => item.id === id)?.kind })).join('、')}</p>
             {/* 各家按自己的窗口时刻签（Qoder 10:01 / ZCode 19:01），
                 这一行说明「还没到点的是哪几家」——手机上最需要看到的一格 */}
             {(entry.providerRows || []).length
@@ -82,7 +99,7 @@ export function CheckinSchedules({ center, busy, action, onChange }: {
                     const progress = Number(row.accountCount) > 0 ? t('已执行 {n} / {total} 个账号', {
                       n: row.attemptedCount || 0, total: row.accountCount || 0,
                     }) : t('没有可执行账号')
-                    return `${t(row.label)} ${checkinRangeText(row.time, row.timeEnd)} · ${progress}`
+                    return `${targetLabel(row)} ${checkinRangeText(row.time, row.timeEnd)} · ${progress}`
                   }).join(' · ')}
                   {entry.retryTime ? t(' · 补签在主签到区间结束后执行') : ''}
                   {Number(entry.retryCount) > 0 ? t(' · {n} 个账号等窗口重试', { n: entry.retryCount }) : ''}
@@ -138,7 +155,7 @@ export function CheckinSchedules({ center, busy, action, onChange }: {
 
 function ScheduleEditor({ entry, options, busy, action, onClose }: {
   entry: ScheduleEntry | null
-  options: { id: string; label: string; builtinTime?: string | null }[]
+  options: ScheduleOption[]
   busy: string
   action: CheckinAction
   onClose: () => void
@@ -154,8 +171,8 @@ function ScheduleEditor({ entry, options, busy, action, onClose }: {
   const [retryLimit, setRetryLimit] = useState(String(entry?.retryLimit ?? 3))
   const [providerSearch, setProviderSearch] = useState('')
   const unavailable = providers.filter(id => !options.some(item => item.id === id))
-  const available = [...options, ...unavailable.map(id => ({ id, label: id }))]
-  const visibleProviders = available.filter(option => `${option.id} ${t(option.label)}`.toLowerCase().includes(providerSearch.trim().toLowerCase()))
+  const available: ScheduleOption[] = [...options, ...unavailable.map(id => ({ id, label: id }))]
+  const visibleProviders = available.filter(option => `${option.id} ${targetLabel(option)}`.toLowerCase().includes(providerSearch.trim().toLowerCase()))
 
   const submit = async () => {
     if (!validCheckinRange(time, timeEnd) || !providers.length) {
@@ -207,7 +224,7 @@ function ScheduleEditor({ entry, options, busy, action, onClose }: {
             const value = providerTimes[option.id] || ''
             return (
               <Label className='m-ck-field' key={`time-${option.id}`}>
-                {t(option.label)}{builtin ? t('（专属 {time}）', { time: builtin }) : ''}
+                {targetLabel(option)}{builtin ? t('（专属 {time}）', { time: builtin }) : ''}
                 <Input type='time' className='text-base' value={value || builtin || time}
                   disabled={Boolean(busy)}
                   onChange={event => setProviderTimes(prev => ({ ...prev, [option.id]: event.currentTarget.value }))} />
@@ -221,7 +238,7 @@ function ScheduleEditor({ entry, options, busy, action, onClose }: {
               const start = providerTimes[option.id] || options.find(item => item.id === option.id)?.builtinTime || time
               const end = providerCheckinEnd(start, time, timeEnd)
               const makeup = checkinMakeupTime(end, retryTime, Number(retryGap) || 0)
-              return `${t(option.label)} · ${t('实际补签')} ${makeup || '—'}`
+              return `${targetLabel(option)} · ${t('实际补签')} ${makeup || '—'}`
             }).join(' · ')}
           </p> : null}
           <Label className='m-ck-field'>{t('补签时刻（只补今天没签上的账号，清空 = 关闭）')}
@@ -246,7 +263,7 @@ function ScheduleEditor({ entry, options, busy, action, onClose }: {
             <Checkbox checked={providers.includes(option.id)} disabled={Boolean(busy)} onCheckedChange={checked => {
               setProviders(list => checked ? [...new Set([...list, option.id])] : list.filter(id => id !== option.id))
             }} />
-            <span className='m-ck-grow m-ck-note'>{t(option.label)}{unavailable.includes(option.id) ? t('（插件未就绪，保留原配置）') : ''}</span>
+            <span className='m-ck-grow m-ck-note'>{targetLabel(option)}{unavailable.includes(option.id) ? t('（插件未就绪，保留原配置）') : ''}</span>
           </Label>)}
           {!visibleProviders.length ? <p className='m-ck-note'>{t('没有匹配的选项')}</p> : null}
         </SheetBody>

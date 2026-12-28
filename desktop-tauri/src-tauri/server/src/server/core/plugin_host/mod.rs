@@ -215,11 +215,35 @@ pub fn checkin_of(provider: &str) -> Option<proto::CheckinInfo> {
 }
 
 /// 领取能力未归入新手福利或套餐时，作为独立的手动活动福利展示。
+///
+/// 排除仅支持分档日活保活（`keepalive`/`claim`/`full`，无普通签到）或仅支持按需领套餐
+/// （`daily: false` + `capabilities.checkin` + `CheckinMode::Checkin`）的提供商，
+/// 它们不返回 `{ campaigns: [...] }` 结构。
+fn is_campaign_provider(info: &proto::ProviderInfo) -> bool {
+    info.capabilities.claims
+        && info.checkin.as_ref().is_some_and(|checkin| {
+            if checkin.onboarding || checkin.plans || checkin.growth {
+                return false;
+            }
+            let daily_activity_only = checkin.daily
+                && !info.capabilities.checkin
+                && checkin.modes.iter().any(|mode| {
+                    matches!(
+                        mode,
+                        proto::CheckinMode::Keepalive
+                            | proto::CheckinMode::Claim
+                            | proto::CheckinMode::Full
+                    )
+                });
+            let on_demand_checkin_only = !checkin.daily
+                && info.capabilities.checkin
+                && checkin.modes.contains(&proto::CheckinMode::Checkin);
+            !daily_activity_only && !on_demand_checkin_only
+        })
+}
+
 pub fn has_campaign_rewards(provider: &str) -> bool {
-    provider_info(provider).is_some_and(|info| {
-        info.capabilities.claims
-            && info.checkin.is_some_and(|checkin| !checkin.onboarding && !checkin.plans)
-    })
+    provider_info(provider).is_some_and(|info| is_campaign_provider(&info))
 }
 
 /// 全部申报的签到能力（`provider id → 申报`）。

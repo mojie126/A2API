@@ -1,10 +1,11 @@
 use serde_json::{json, Value};
 
 use super::{
-    available_checkin_providers, beijing, checkin_schedules, date_key, default_providers,
+    available_schedule_targets, beijing, checkin_schedules, date_key, default_providers,
     default_time, master_enabled, provider_label, retry, times, AutoCheckin, Schedule,
     DEFAULT_TIME,
 };
+use crate::server::core::checkin_schedules::target;
 
 impl AutoCheckin {
     // ─── 对外状态 ───────────────────────────────────────────
@@ -46,10 +47,13 @@ impl AutoCheckin {
                     .iter()
                     .map(|id| {
                         let mut row = checkin_schedules::account_plan::row_state(schedule, id, now.timestamp_millis());
+                        let (kind, provider) = target::parse(id);
                         if let Some(fields) = row.as_object_mut() {
                             fields.extend(json!({
                                 "id": id,
-                                "label": provider_label(id),
+                                "provider": provider,
+                                "kind": kind.as_str(),
+                                "label": provider_label(provider),
                                 "time": times::effective_time(schedule, id),
                                 "timeEnd": times::effective_end(schedule, id),
                                 "builtin": times::declared_time(id),
@@ -149,10 +153,13 @@ impl AutoCheckin {
             // 用**可用**清单而不是 `checkin_providers()`：没装插件时那 17 家
             // 全是点了必然失败的勾选框（2026-10 用户反馈）。条目里已存的
             // 范围不受影响 —— 落盘的是 id 数组，这里只决定「能勾哪些」。
-            "providerOptions": available_checkin_providers(&self.store).iter().map(|id| {
+            "providerOptions": available_schedule_targets(&self.store).iter().map(|id| {
+                let (kind, provider) = target::parse(id);
                 json!({
                     "id": id,
-                    "label": provider_label(id),
+                    "provider": provider,
+                    "kind": kind.as_str(),
+                    "label": provider_label(provider),
                     // 内置专属时刻（None = 跟随条目时刻），界面在复选框旁标注
                     "builtinTime": times::declared_time(id),
                 })
