@@ -220,6 +220,7 @@ pub(crate) fn queue_for_accounts(state: &ServerState, model: Option<String>, acc
         .into_iter()
         .collect();
     let keys = routing::CooldownKeys::new(model.as_deref().unwrap_or(""));
+    let rpm_used = state.upstream().rate_limiter().used_snapshot();
     // 限制器软跳过与转发的选路同一判据（被拦的账号在面板上也是「跳过」，
     // 原因写明是限制器而不是限流 —— 两回事）
     let facts = crate::server::core::limiter::sources::facts();
@@ -245,6 +246,7 @@ pub(crate) fn queue_for_accounts(state: &ServerState, model: Option<String>, acc
         cursor: None,
         provider_cursors: None,
         sticky_account: None,
+        rpm_used: Some(&rpm_used),
     };
     let plan = routing::plan_route(&scoped, &keys, &counts, &[], now, &meta);
     let entry_json = |entry: &routing::PlanEntry| {

@@ -205,6 +205,28 @@ pub fn max_concurrent_of(account: &Value) -> u64 {
         .unwrap_or(0)
 }
 
+/// 单账号每分钟最大请求数（RPM，0 = 不限）。
+pub fn max_rpm_of(account: &Value) -> u64 {
+    account
+        .get("maxRpm")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+}
+
+/// 单账号超出 RPM 后的最长排队等待时间（秒，默认 60；0 = 不等待）。
+pub fn rpm_wait_seconds_of(account: &Value) -> u64 {
+    account
+        .get("rpmWaitSeconds")
+        .and_then(Value::as_u64)
+        .unwrap_or(crate::server::core::account_store::store_crud::DEFAULT_RPM_WAIT_SECONDS)
+}
+
+/// 该账号最近 1 分钟滑动窗口内的请求数是否已达 RPM 上限（`maxRpm == 0` 恒 false）。
+pub fn at_rpm_limit(account: &Value, id: &str, rpm_used: &HashMap<String, usize>) -> bool {
+    let limit = max_rpm_of(account);
+    limit > 0 && rpm_used.get(id).copied().unwrap_or(0) >= limit as usize
+}
+
 /// 选路时该账号实际可承接的在途请求数上限（`None` = 不限）
 ///
 /// 路由配置的组内并发会先写入 `routingConcurrencyCap`（见
@@ -526,6 +548,8 @@ pub struct PlanMeta<'a> {
     pub provider_cursors: Option<&'a HashMap<String, usize>>,
     /// 粘性命中的账号 id（`None` = 无命中）
     pub sticky_account: Option<&'a str>,
+    /// 账号 RPM 滑窗已用计数快照（`None` = 不做 RPM 过滤）
+    pub rpm_used: Option<&'a HashMap<String, usize>>,
 }
 
 /// 时间戳 → 「HH:MM」短文案（原因句里用，按**操作者本机时区** —— 与请求
@@ -723,6 +747,17 @@ pub fn plan_route(
             queued.push(entry("concurrency", reason));
             continue;
         }
+        if meta.rpm_used.is_some_and(|used| at_rpm_limit(account, &id, used)) {
+            let used_count = meta.rpm_used.and_then(|map| map.get(&id)).copied().unwrap_or(0);
+            let limit = max_rpm_of(account);
+            queued.push(entry(
+                "rpm",
+                format!(
+                    "已达每分钟请求上限（{used_count}/{limit} RPM），排队等滑动窗口腾出名额 —— 前面的候选都发不出去时它接着上"
+                ),
+            ));
+            continue;
+        }
         ordered.push(account.clone());
     }
 
@@ -891,6 +926,7 @@ mod tests {
             cursor: None,
             provider_cursors: Some(cursors),
             sticky_account: None,
+            rpm_used: None,
         }
     }
 
@@ -1048,6 +1084,7 @@ mod tests {
             cursor: None,
             provider_cursors: None,
             sticky_account: Some("a3"),
+            rpm_used: None,
         };
         let plan = plan_route(&accounts, &keys, &counts, &[], 1_700_000_000_000, &meta);
         let order: Vec<&str> = plan.ordered.iter().map(|entry| entry.id.as_str()).collect();
@@ -1084,6 +1121,7 @@ mod tests {
             cursor: None,
             provider_cursors: Some(&cursors),
             sticky_account: Some("b1"),
+            rpm_used: None,
         };
         let plan = plan_route(&accounts, &keys, &counts, &[], 1_700_000_000_000, &meta);
         let order: Vec<&str> = plan.ordered.iter().map(|entry| entry.id.as_str()).collect();
@@ -1112,6 +1150,7 @@ mod tests {
             cursor: None,
             provider_cursors: None,
             sticky_account: Some("a2"),
+            rpm_used: None,
         };
         let plan = plan_route(&accounts, &keys, &counts, &[], 1_700_000_000_000, &meta);
         let order: Vec<&str> = plan.ordered.iter().map(|entry| entry.id.as_str()).collect();
@@ -1160,6 +1199,7 @@ mod tests {
             cursor: None,
             provider_cursors: Some(&cursors),
             sticky_account: None,
+            rpm_used: None,
         };
         let plan = plan_route(&accounts, &keys, &counts, &[], 1_700_000_000_000, &meta);
         let order: Vec<&str> = plan.ordered.iter().map(|entry| entry.id.as_str()).collect();
@@ -1195,6 +1235,7 @@ mod tests {
             cursor: None,
             provider_cursors: None,
             sticky_account: None,
+            rpm_used: None,
         };
         let plan = plan_route(&accounts, &keys, &counts, &[], 1_700_000_000_000, &meta);
         let order: Vec<&str> = plan.ordered.iter().map(|entry| entry.id.as_str()).collect();
@@ -1215,7 +1256,7 @@ mod queue_tests {
     fn meta<'a>(numbers: &'a HashMap<String, i64>, open: &'a std::collections::HashSet<String>,
                 limiter: &'a std::collections::HashSet<String>) -> PlanMeta<'a> {
         PlanMeta { strategy: RouteStrategy::Provider, sunk: numbers, resting: numbers, open,
-                   limiter_blocked: limiter, cursor: None, provider_cursors: None, sticky_account: None }
+                   limiter_blocked: limiter, cursor: None, provider_cursors: None, sticky_account: None, rpm_used: None }
     }
 
     /// 可用但并发已满的账号排在队尾并标 concurrency；不可用的慢账号仍进 blocked

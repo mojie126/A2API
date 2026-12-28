@@ -34,7 +34,36 @@ pub(super) async fn select(service: &UpstreamService, providers: &[&str], keys: 
                     Some(0) => 1, // 本轮零槽位：已有 0 个在途也必须阻断
                     Some(cap) => cap,
                 };
-                if connection.try_rebind(target.account_id.clone(), &target.provider, limit) { return Ok(target); }
+                if connection.try_rebind(target.account_id.clone(), &target.provider, limit) {
+                    // 账号级 RPM：连接槽占上后再原子占 1 个滑窗配额；未拿到则释放连接并让位。
+                    let rpm_limit = target
+                        .account
+                        .as_ref()
+                        .map(crate::server::core::routing::max_rpm_of)
+                        .unwrap_or(0);
+                    let rpm_acquired = match target.account_id.as_deref() {
+                        Some(id) if rpm_limit > 0 => {
+                            service.rate_limiter().try_acquire(id, rpm_limit).is_ok()
+                        }
+                        _ => true,
+                    };
+                    if rpm_acquired {
+                        return Ok(target);
+                    }
+                    connection.rebind(None, "");
+                    let wait_secs = target
+                        .account
+                        .as_ref()
+                        .map(crate::server::core::routing::rpm_wait_seconds_of)
+                        .unwrap_or(crate::server::core::account_store::store_crud::DEFAULT_RPM_WAIT_SECONDS);
+                    if wait_secs == 0 {
+                        return Err(busy());
+                    }
+                    if pinned.is_none() {
+                        if let Some(key) = target.attempt_key() { excluded.push(key); }
+                        if excluded.len().saturating_sub(tried.len()) < 32 { continue; }
+                    }
+                }
                 if pinned.is_none() {
                     if let Some(key) = target.attempt_key() { excluded.push(key); }
                     if excluded.len().saturating_sub(tried.len()) < 32 { continue; }

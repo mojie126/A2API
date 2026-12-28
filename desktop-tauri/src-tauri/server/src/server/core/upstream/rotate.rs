@@ -227,6 +227,7 @@ fn select_target_account_sync(
     // 在途计数快照取一次（锁是纳秒级的内存操作，见 connections.rs）：
     // 第一级与第二级共用同一份，两级看到的「谁在忙」是同一时刻的事实。
     let counts = request_connection_counts(service, tried_ids, request_routing.group.is_some());
+    let rpm_snapshot = service.rate_limiter().used_snapshot();
     let now = logging::now_ms();
     // ── 策略与运行期状态快照（route_state.rs 的那份内存，读不改写）────
     // 粘性查找在这里顺手续了最近使用时刻 —— 「auto 档 5 分钟没往来就放手」
@@ -291,6 +292,7 @@ fn select_target_account_sync(
             cursor,
             provider_cursors: provider_cursors.as_ref(),
             sticky_account: snap.sticky_hit.as_deref(),
+            rpm_used: Some(&rpm_snapshot),
         },
     );
     // 粘性命中项没有排到第 1 位：这一次请求用不上它，照常消耗一格环位重排。
@@ -311,6 +313,7 @@ fn select_target_account_sync(
                 cursor,
                 provider_cursors: provider_cursors.as_ref(),
                 sticky_account: snap.sticky_hit.as_deref(),
+                rpm_used: Some(&rpm_snapshot),
             },
         );
     }
@@ -816,6 +819,7 @@ pub(super) fn pick_next_account(
         cursor: None,
         provider_cursors: None,
         sticky_account: None,
+        rpm_used: None,
     };
     let plan = routing::plan_route(&candidates, keys, &counts, tried_ids, now, &meta);
     plan.ordered.into_iter().next().map(|entry| entry.account)

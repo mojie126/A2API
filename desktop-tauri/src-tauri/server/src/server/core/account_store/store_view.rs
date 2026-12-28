@@ -607,6 +607,21 @@ impl AccountStore {
                         record.get("maxConcurrent"),
                     )),
                 );
+                // 账号级 RPM 上限与超速等待秒数（0/缺省 = 不限 / 默认 60 秒），
+                // 与选路 `routing::max_rpm_of` / `rpm_wait_seconds_of` 同一口径。
+                fields.insert(
+                    "maxRpm".to_string(),
+                    Value::from(record.get("maxRpm").and_then(Value::as_u64).unwrap_or(0)),
+                );
+                fields.insert(
+                    "rpmWaitSeconds".to_string(),
+                    Value::from(
+                        record
+                            .get("rpmWaitSeconds")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(crate::server::core::account_store::store_crud::DEFAULT_RPM_WAIT_SECONDS),
+                    ),
+                );
                 fields.insert(
                     "allowRouteSkip".to_string(),
                     Value::Bool(record.get("allowRouteSkip").and_then(Value::as_bool).unwrap_or(true)),

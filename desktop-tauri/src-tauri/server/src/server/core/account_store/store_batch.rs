@@ -20,7 +20,7 @@ use crate::server::core::account_store::sql;
 use crate::server::core::account_store::state::StoredAccount;
 use crate::server::core::account_store::store_view::Visibility;
 use crate::server::core::account_store::store::{AccountStore, AccountStoreError};
-use crate::server::core::account_store::store_crud::normalize_max_concurrent;
+use crate::server::core::account_store::store_crud::{normalize_max_concurrent, normalize_max_rpm, normalize_rpm_wait_seconds};
 use crate::server::core::account_store::store_util::truncate_chars;
 use crate::server::core::proxies::describe_account_proxy;
 use crate::server::core::{limiter, usage_query};
@@ -126,6 +126,14 @@ impl AccountStore {
             // 不是「某个账号存不下」—— 后者才该记进 failed。
             let next = normalize_max_concurrent(value)?;
             allowed.insert("maxConcurrent".to_string(), Value::from(next));
+        }
+        if let Some(value) = patch_object.get("maxRpm") {
+            let next = normalize_max_rpm(value)?;
+            allowed.insert("maxRpm".to_string(), Value::from(next));
+        }
+        if let Some(value) = patch_object.get("rpmWaitSeconds") {
+            let next = normalize_rpm_wait_seconds(value)?;
+            allowed.insert("rpmWaitSeconds".to_string(), Value::from(next));
         }
         if let Some(value) = patch_object.get("usageQuery") {
             if !value.is_object() {
@@ -335,6 +343,16 @@ impl AccountStore {
             } else {
                 format!("并发上限 → {value}")
             });
+        }
+        if let Some(value) = allowed.get("maxRpm").and_then(Value::as_u64) {
+            summary.push(if value == 0 {
+                "请求速率上限 → 不限".to_string()
+            } else {
+                format!("请求速率上限 → {value} RPM")
+            });
+        }
+        if let Some(value) = allowed.get("rpmWaitSeconds").and_then(Value::as_u64) {
+            summary.push(format!("超速最长等待 → {value} 秒"));
         }
         if let Some(value) = allowed.get("usageQuery") {
             summary.push(Self::describe_usage_query(value));

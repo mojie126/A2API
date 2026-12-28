@@ -787,6 +787,14 @@
 - 修复账号设置里「使用 WARP 出口池」切换后保存按钮不激活：凭证分段的脏检查加入该开关
 - 插件仓库 ZCode 模型目录改为读取官方远程配置并声明 `model_refresh`，宿主沿用现有目录刷新链路；官方配置已含 `GLM-5.4`，静态表兜底不列该模型
 
+### 2026-12-28（账号级 RPM 限流，对齐上游 `9fca1fc2`）
+
+- 新增 `core/upstream/rate_limiter.rs`（60 秒滑动窗口内存限流器，`try_acquire`/`used_snapshot`/`next_available_for`），并挂到 `UpstreamService`
+- 准入阶段 `account_admission::select` 在占用连接槽后再原子占 1 个 RPM 名额，失败释放连接并换号/排队；`rpmWaitSeconds == 0` 直接按忙返回
+- `routing.rs` 新增 `max_rpm_of` / `rpm_wait_seconds_of` / `at_rpm_limit`，`PlanMeta` 增加 `rpm_used` 快照；`plan_route` 把 RPM 已满的账号排到队尾并标 `rpm`；`routing_api` / `routing_groups` / `rotate` 传入限流器快照
+- 账号字段 `maxRpm`（0–100000，0 不限）与 `rpmWaitSeconds`（0–300，默认 60）：`store_crud` 归一、`store_batch` 批量支持、`snapshot`/`store_view`/`stream_limits` 同步；前端账号设置输入项未加（仅 API/批量/存储支持）
+- 验证：`cargo check -p agent2api-server` 零告警，`cargo test -p agent2api-server --lib` **521 通过 / 11 忽略**（含 rate_limiter 3 项）
+
 ## 后续同步官方更新
 
 1. 在 `main` 执行 `git fetch origin --prune` 并快进到官方最新版本

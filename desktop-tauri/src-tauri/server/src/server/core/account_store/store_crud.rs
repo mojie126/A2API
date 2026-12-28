@@ -75,6 +75,37 @@ pub(crate) fn normalize_max_concurrent(value: &Value) -> Result<u64, AccountStor
     }
 }
 
+/// 单账号每分钟最大请求数（RPM）封顶值（0 = 不限）。
+pub(crate) const MAX_RPM_LIMIT: u64 = 100_000;
+
+/// 触发本地 RPM 限速后的默认最大排队等待秒数（0 = 不等待直接拒绝）。
+pub(crate) const DEFAULT_RPM_WAIT_SECONDS: u64 = 60;
+
+/// 触发本地 RPM 限速后的最大排队等待上限（秒）。
+pub(crate) const MAX_RPM_WAIT_SECONDS: u64 = 300;
+
+/// 归一 `maxRpm` 补丁值：0 = 不限，上限 [`MAX_RPM_LIMIT`]。
+pub(crate) fn normalize_max_rpm(value: &Value) -> Result<u64, AccountStoreError> {
+    match value.as_u64() {
+        Some(number) if number <= MAX_RPM_LIMIT => Ok(number),
+        Some(_) => Err(AccountStoreError::bad_request(
+            "请求速率上限必须是不大于 100000 的非负整数",
+        )),
+        None => Err(AccountStoreError::bad_request("请求速率上限必须是非负整数")),
+    }
+}
+
+/// 归一 `rpmWaitSeconds` 补丁值：0 = 不等待，上限 [`MAX_RPM_WAIT_SECONDS`] 秒。
+pub(crate) fn normalize_rpm_wait_seconds(value: &Value) -> Result<u64, AccountStoreError> {
+    match value.as_u64() {
+        Some(number) if number <= MAX_RPM_WAIT_SECONDS => Ok(number),
+        Some(_) => Err(AccountStoreError::bad_request(
+            "超速最长等待必须在 0~300 秒之间",
+        )),
+        None => Err(AccountStoreError::bad_request("超速最长等待必须是非负整数")),
+    }
+}
+
 impl AccountStore {
     // ─── CRUD ────────────────────────────────────────────────
 
@@ -862,6 +893,33 @@ impl AccountStore {
                 } else {
                     format!("并发上限 → {next}")
                 });
+            }
+        }
+
+        if let Some(value) = patch.get("maxRpm") {
+            // 单账号每分钟请求上限：0 = 不限，封顶 100000（选路准入按
+            // `routing::max_rpm_of` 读取，滑窗占位见 `upstream::rate_limiter`）。
+            let next = normalize_max_rpm(value)?;
+            let current = record.get("maxRpm").and_then(Value::as_u64).unwrap_or(0);
+            if next != current {
+                record.set("maxRpm", Value::from(next));
+                changes.push(if next == 0 {
+                    "请求速率上限 → 不限".to_string()
+                } else {
+                    format!("请求速率上限 → {next} RPM")
+                });
+            }
+        }
+
+        if let Some(value) = patch.get("rpmWaitSeconds") {
+            let next = normalize_rpm_wait_seconds(value)?;
+            let current = record
+                .get("rpmWaitSeconds")
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFAULT_RPM_WAIT_SECONDS);
+            if next != current {
+                record.set("rpmWaitSeconds", Value::from(next));
+                changes.push(format!("超速最长等待 → {next} 秒"));
             }
         }
 

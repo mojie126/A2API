@@ -49,6 +49,7 @@ mod account_admission;
 pub mod aggregate;
 pub mod cancellation;
 pub mod connections;
+pub mod rate_limiter;
 pub mod continuation;
 mod image_tasks;
 mod images;
@@ -101,6 +102,7 @@ use crate::server::errors::GatewayError;
 use crate::server::logging;
 
 use self::connections::{ConnectionGuard, Connections};
+use self::rate_limiter::AccountRateLimiter;
 use self::sse::{FramePolicy, ReasoningCoalescer};
 
 #[cfg(test)]
@@ -194,6 +196,8 @@ pub struct UpstreamService {
     in_flight: Arc<Mutex<HashMap<String, Arc<InFlight>>>>,
     /// 账号级活跃连接计数（账号页「连接数」列的数据源，见 `connections.rs`）
     connections: Connections,
+    /// 账号级每分钟请求速率限制器（纯内存 60 秒滑动窗口，见 `rate_limiter.rs`）
+    rate_limiter: AccountRateLimiter,
     /// 账号路由的运行期状态（轮转游标 / 粘性 / 退避 / 垫底 / 熔断，
     /// 见 `route_state.rs`）。转发选路读它的快照、请求收尾写它。
     /// 字段刻意保持**私有**：子孙模块（rotate / provider_loop）本就看得到，
@@ -331,6 +335,7 @@ impl UpstreamService {
             auth,
             in_flight: Arc::new(Mutex::new(HashMap::new())),
             connections: Connections::new(),
+            rate_limiter: AccountRateLimiter::new(),
             route: std::sync::Arc::new(route_state::RouteState::new()),
         }
     }
@@ -365,6 +370,11 @@ impl UpstreamService {
     /// 读到的都是同一张表。
     pub fn connections(&self) -> Connections {
         self.connections.clone()
+    }
+
+    /// 账号级 RPM 限流器句柄（选路准入占位与队列快照共用同一份）。
+    pub fn rate_limiter(&self) -> AccountRateLimiter {
+        self.rate_limiter.clone()
     }
 
     /// 转发一次对话请求。
