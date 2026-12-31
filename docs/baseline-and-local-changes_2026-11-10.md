@@ -806,6 +806,17 @@
 - 前端定时签到编辑器按「每日签到 / 福利与任务 · 限时活动」分组展示目标，移动端排期列表与编辑器同步显示限时活动标签，词典与页面岛/移动端产物重建
 - 验证：`cargo check -p agent2api-server` 零告警，`cargo test -p agent2api-server --lib` **526 通过 / 11 忽略**，`ui-islands` 与 `mobile` 类型检查及构建通过
 
+### 2026-12-31（403 不再硬停，同步上游错误处理口径）
+
+- 现象：AutoClaw 国内版 403 在「其他错误 / 提供商例外」规则设为「先重发，再换账号」时仍直接返回错误终止
+- 根因：`error_policy_evidence::hard_stop` 把 `403 | 409 | 428 | 499` 状态码无条件硬停，`error_policy::decide_with` 里硬停后强制 `ReturnError`，规则与 override 无机会生效
+- 同步上游 `b21f870c`（对应 upstream/main 同口径）：`hard_stop` 改为 `status == 499 || 停止码`，403/409/428 交由错误规则决定；停止码列表按上游补 `image_output_uncertain`、`image_result_uncertain`、`image_download_failed`、`codar_image_uncertain`、`invalid_prompt`，并移除旧列表里的 `permission_denied`、`access_denied`、`permission_error`、`forbidden`（403 的常见业务码，移除后 403 可走规则）
+- `error_policy_evidence` 新增 `candidate_codes`（同一响应可命中多个业务码候选），`hard_stop` 改为 `(status, code, codes)` 三参，多码逐一检查；`plugin_stops` 同步上游简化（`stop_switching` 或硬停码）
+- 未引入依赖插件申报的 `DeclaredErrorPolicy`、`PluginErrorRule`、`RuleSource`、`resolve_with`（本仓库无插件声明分类体系）；用户规则命中仍走既有 `resolve` 的 overrides 优先逻辑
+- 新增单元测试：403 走规则（不硬停）、用户 override 规则在 403 优先命中、499 仍硬停
+- 验证：`cargo check -p agent2api-server` 零告警，`cargo test -p agent2api-server` **529 通过 / 11 忽略**
+- Linux 交叉构建：沿用插件仓库 `scripts/zig-cross/` 的 zig 包装脚本执行 `cargo build --release -p agent2api-server --bin agent2api-server --target x86_64-unknown-linux-gnu`；`tikv-jemalloc-sys`（Linux 专属依赖）的构建脚本把带反斜杠的 `OUT_DIR` 传给 `make install` 导致静态库装到路径被吃掉的目录，改为先手动编译 jemalloc 到无空格路径再用 `JEMALLOC_OVERRIDE` 指向 `libjemalloc_pic.a` 绕过；产物 `target/x86_64-unknown-linux-gnu/release/agent2api-server`（ELF 64 位 x86-64，35.8 MB）
+
 ## 后续同步官方更新
 
 1. 在 `main` 执行 `git fetch origin --prune` 并快进到官方最新版本

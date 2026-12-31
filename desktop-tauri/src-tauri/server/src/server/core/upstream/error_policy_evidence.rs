@@ -4,14 +4,30 @@ use crate::server::config::error_policy::{CooldownScope, ErrorKind};
 use crate::server::core::providers::adapter::UpstreamErrorClass;
 use crate::server::errors::GatewayError;
 
-pub(super) fn machine_code(body: &Value) -> String {
+pub(super) fn candidate_codes(body: &Value) -> Vec<String> {
+    let mut codes = Vec::new();
     for key in ["providerCode", "provider_code", "code", "upstreamCode", "upstream_code", "type"] {
         for value in [body, &body["error"], &body["detail"]] {
-            if let Some(text) = value.get(key).and_then(Value::as_str).filter(|text| !text.is_empty() && text.len() <= 256 && !text.chars().any(char::is_control)) { return text.to_string(); }
-            if let Some(number) = value.get(key).and_then(Value::as_i64) { return number.to_string(); }
+            if let Some(text) = value.get(key).and_then(Value::as_str)
+                .filter(|text| !text.is_empty() && text.len() <= 256 && !text.chars().any(char::is_control))
+            {
+                if !codes.iter().any(|existing| existing == text) {
+                    codes.push(text.to_string());
+                }
+            }
+            if let Some(number) = value.get(key).and_then(Value::as_i64) {
+                let text = number.to_string();
+                if !codes.iter().any(|existing| existing == &text) {
+                    codes.push(text);
+                }
+            }
         }
     }
-    String::new()
+    codes
+}
+
+pub(super) fn machine_code(body: &Value) -> String {
+    candidate_codes(body).into_iter().next().unwrap_or_default()
 }
 
 pub(super) fn kind(provider: &str, class: &UpstreamErrorClass, status: u16, code: &str) -> ErrorKind {
@@ -100,16 +116,52 @@ pub(in crate::server::core::upstream) fn gateway_class(error: &GatewayError) -> 
     })
 }
 
-pub(super) fn hard_stop(status: u16, code: &str) -> bool {
-    matches!(status, 403 | 409 | 428 | 499)
-        || code.ends_with("cleanup_unconfirmed") || code.starts_with("claude_session_")
-        || matches!(code, "permission_denied" | "access_denied" | "permission_error" | "validation_required"
-            | "tabbit_submission_unconfirmed" | "tabbit_account_changed" | "tabbit_state_conflict"
-            | "claude_response_started" | "account_origin_authorization_required"
-            | "plugin_busy" | "gateway_busy" | "account_busy" | "plugin_response_started" | "plugin_resource_limit"
-            | "plugin_protocol_error" | "plugin_trap" | "forbidden" | "native_helper_not_authorized" | "native_helper_unavailable"
-            | "request_replay_blocked" | "web_tools_invalid_request" | "gateway_capability_missing" | "aborted" | "cancelled"
-            | "upstream_submission_unconfirmed" | "runtime_invalid_error_metadata" | "runtime_protocol_error" | "runtime_stream_interrupted"
-            | "runtime_classification_unavailable" | "runtime_transport_unavailable" | "network_cleanup_unconfirmed"
-            | "runtime_upstream_error" | "builtin_runtime_error" | "runtime_sdk_content")
+/// 必须硬停的状态码与业务码（对齐上游 `error_policy_evidence.rs` 的判据）：
+/// 只有 499（请求被取消）按状态码硬停，其余按停止码；403 不再无条件硬停，
+/// 交由错误规则决定重发、换号或跳过提供商
+pub(super) fn hard_stop(status: u16, code: &str, codes: &[String]) -> bool {
+    let matches_stop_code = |item: &str| {
+        item.ends_with("cleanup_unconfirmed")
+            || item.starts_with("claude_session_")
+            || matches!(
+                item,
+                "validation_required"
+                    | "tabbit_submission_unconfirmed"
+                    | "tabbit_account_changed"
+                    | "tabbit_state_conflict"
+                    | "claude_response_started"
+                    | "account_origin_authorization_required"
+                    | "plugin_busy"
+                    | "gateway_busy"
+                    | "account_busy"
+                    | "plugin_response_started"
+                    | "plugin_resource_limit"
+                    | "plugin_protocol_error"
+                    | "plugin_trap"
+                    | "native_helper_not_authorized"
+                    | "native_helper_unavailable"
+                    | "request_replay_blocked"
+                    | "web_tools_invalid_request"
+                    | "gateway_capability_missing"
+                    | "aborted"
+                    | "cancelled"
+                    | "upstream_submission_unconfirmed"
+                    | "runtime_invalid_error_metadata"
+                    | "runtime_protocol_error"
+                    | "runtime_stream_interrupted"
+                    | "runtime_classification_unavailable"
+                    | "runtime_transport_unavailable"
+                    | "network_cleanup_unconfirmed"
+                    | "builtin_runtime_error"
+                    | "runtime_sdk_content"
+                    | "image_output_uncertain"
+                    | "image_result_uncertain"
+                    | "image_download_failed"
+                    | "codar_image_uncertain"
+                    | "invalid_prompt"
+            )
+    };
+    status == 499
+        || (!code.is_empty() && matches_stop_code(code))
+        || codes.iter().any(|item| matches_stop_code(item))
 }

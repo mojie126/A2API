@@ -55,7 +55,8 @@ pub(crate) fn decide(provider: &str, model: &str, class: &UpstreamErrorClass, st
 pub(crate) fn decide_with(snapshot: &config::ErrorPolicySnapshot, provider: &str, model: &str, class: &UpstreamErrorClass,
     status: u16, body: &Value, local: bool, explicit_stop: bool) -> ErrorDecision {
     let settings = &snapshot.settings;
-    let code = evidence::machine_code(body);
+    let codes = evidence::candidate_codes(body);
+    let code = codes.first().cloned().unwrap_or_default();
     let kind = evidence::kind(provider, class, status, &code);
     let rule = settings.resolve(kind, status, &code, provider, model).clone();
     let upstream_scope = evidence::scope(body);
@@ -66,7 +67,7 @@ pub(crate) fn decide_with(snapshot: &config::ErrorPolicySnapshot, provider: &str
         (scope, _) => scope,
     };
     let account_model = matches!(code.as_str(), "account_model_unavailable" | "account_model_permissions_unknown" | "model_not_available_for_account");
-    let hard_stop = explicit_stop || evidence::hard_stop(status, &code)
+    let hard_stop = explicit_stop || evidence::hard_stop(status, &code, &codes)
         || local && status == 501 && !account_model && !matches!(code.as_str(), "unsupported" | "no_method" | "not_implemented"
             | "route_not_supported" | "subscription_sharing_route_not_supported" | "subscription_sharing_unsupported_capability");
     let mut action = if hard_stop { ErrorAction::ReturnError } else { rule.action };
@@ -120,13 +121,12 @@ pub(super) fn classified_error(class: &UpstreamErrorClass, body: &Value) -> Gate
     error
 }
 
-pub(super) fn plugin_stops(provider: &str, policy: &crate::server::core::providers::policy::ErrorPolicy,
-    class: &UpstreamErrorClass, status: u16, body: &Value) -> bool {
+pub(super) fn plugin_stops(_provider: &str, policy: &crate::server::core::providers::policy::ErrorPolicy,
+    _class: &UpstreamErrorClass, status: u16, body: &Value) -> bool {
     if !policy.stop { return false; }
     let code = evidence::machine_code(body);
-    let unsupported = evidence::kind(provider, class, status, &code) == ErrorKind::Unsupported;
-    policy.suspend_account || policy.stop_switching
-        || evidence::hard_stop(status, &code) || !unsupported
+    let codes = evidence::candidate_codes(body);
+    policy.stop_switching || evidence::hard_stop(status, &code, &codes)
 }
 
 pub(super) fn attach(error: &mut GatewayError, decision: &ErrorDecision) {
@@ -173,5 +173,57 @@ pub(super) fn exclude_provider(service: &super::UpstreamService, providers: &[&s
             let id = crate::server::core::routing_groups::attempt_key(&account);
             if !tried.contains(&id) { tried.push(id); }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::config::error_policy::ErrorSettings;
+    use serde_json::json;
+
+    fn forbidden_class() -> UpstreamErrorClass {
+        UpstreamErrorClass::Fatal { status: 403, message: "forbidden".into(), upstream_code: None }
+    }
+
+    fn forbidden_body() -> Value {
+        json!({ "message": "forbidden", "code": "forbidden" })
+    }
+
+    #[test]
+    fn forbidden_status_follows_rule_instead_of_hard_stop() {
+        // 403 不再无条件硬停，交由错误规则决定（默认「其他错误」规则）
+        let snapshot = config::ErrorPolicySnapshot::default();
+        let decision = decide_with(&snapshot, "autoclaw", "m", &forbidden_class(), 403, &forbidden_body(), false, false);
+        assert!(!decision.hard_stop);
+        assert_eq!(decision.action, ErrorAction::SwitchAccount);
+    }
+
+    #[test]
+    fn user_override_rule_takes_priority_on_forbidden() {
+        // 用户为 autoclaw 配置的提供商例外规则优先于全局规则生效
+        let mut settings = ErrorSettings::default();
+        settings.overrides.push(ErrorRule {
+            id: "autoclaw-403".into(), name: "AutoClaw 403 例外".into(), kind: ErrorKind::Unknown,
+            statuses: vec![403], code: String::new(), provider: "autoclaw".into(), model: String::new(),
+            enabled: true, action: ErrorAction::RetryThenSwitch, cooldown: CooldownMode::None,
+            fallback_seconds: 60, exponential: false, fallback_cap_seconds: 60, scope: CooldownScope::Auto,
+        });
+        let snapshot = config::ErrorPolicySnapshot { settings, configured: true, legacy: false };
+        let decision = decide_with(&snapshot, "autoclaw", "m", &forbidden_class(), 403, &forbidden_body(), false, false);
+        assert!(!decision.hard_stop);
+        assert_eq!(decision.action, ErrorAction::RetryThenSwitch);
+        assert_eq!(decision.rule.id, "autoclaw-403");
+        assert!(decision.exception);
+    }
+
+    #[test]
+    fn cancelled_request_is_still_hard_stopped() {
+        let snapshot = config::ErrorPolicySnapshot::default();
+        let body = json!({ "message": "cancelled", "code": "cancelled" });
+        let class = UpstreamErrorClass::Fatal { status: 499, message: "cancelled".into(), upstream_code: None };
+        let decision = decide_with(&snapshot, "autoclaw", "m", &class, 499, &body, false, false);
+        assert!(decision.hard_stop);
+        assert_eq!(decision.action, ErrorAction::ReturnError);
     }
 }
